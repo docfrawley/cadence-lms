@@ -8,6 +8,7 @@ import {
   getLessonCountForCourse,
 } from "~/services/courseService";
 import { isUserEnrolled } from "~/services/enrollmentService";
+import { getCourseReview, upsertCourseReview } from "~/services/reviewService";
 import {
   calculateProgress,
   getLessonProgressForCourse,
@@ -37,6 +38,7 @@ import {
 } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { UserAvatar } from "~/components/user-avatar";
+import { StarDisplay, StarRatingInput } from "~/components/star-rating";
 import { data, isRouteErrorResponse } from "react-router";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { renderMarkdown } from "~/lib/markdown.server";
@@ -72,6 +74,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   let lessonProgressMap: Record<number, string> = {};
   let nextLessonId: number | null = null;
 
+  let userRating: number | null = null;
+
   if (currentUserId) {
     enrolled = isUserEnrolled(currentUserId, course.id);
 
@@ -88,6 +92,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
       const nextLesson = getNextIncompleteLesson(currentUserId, course.id);
       nextLessonId = nextLesson?.id ?? null;
+
+      const review = getCourseReview(currentUserId, course.id);
+      userRating = review?.rating ?? null;
     }
   }
 
@@ -113,10 +120,31 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     currentUserId,
     pppPrice,
     tierInfo,
+    userRating,
   };
 }
 
-// No action — enrollment is handled via the purchase confirmation page
+export async function action({ params, request }: Route.ActionArgs) {
+  const currentUserId = await getCurrentUserId(request);
+  if (!currentUserId) throw data("Unauthorized", { status: 401 });
+
+  const slug = params.slug;
+  const course = getCourseBySlug(slug);
+  if (!course) throw data("Course not found", { status: 404 });
+
+  if (!isUserEnrolled(currentUserId, course.id)) {
+    throw data("Must be enrolled to review this course", { status: 403 });
+  }
+
+  const formData = await request.formData();
+  const rating = parseInt(formData.get("rating") as string);
+  if (isNaN(rating) || rating < 1 || rating > 5) {
+    throw data("Invalid rating", { status: 400 });
+  }
+
+  upsertCourseReview(currentUserId, course.id, rating);
+  return { success: true };
+}
 
 export function HydrateFallback() {
   return (
@@ -181,6 +209,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
     currentUserId,
     pppPrice,
     tierInfo,
+    userRating,
   } = loaderData;
   const isInstructor = currentUserId === course.instructorId;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -301,7 +330,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
         <p className="mb-4 text-lg text-muted-foreground">
           {course.description}
         </p>
-        <div className="flex items-center gap-4 text-sm text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
           <span className="flex items-center gap-1.5">
             <UserAvatar
               name={course.instructorName}
@@ -320,6 +349,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
               {formatDuration(totalDuration, true, false, false)} total
             </span>
           )}
+          <StarDisplay avg={course.avgRating} count={course.ratingCount} starSize="size-5" />
         </div>
       </div>
 
@@ -381,6 +411,11 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                 </Link>
               ) : enrolled ? (
                 <>
+                  <StarRatingInput
+                    courseId={course.id}
+                    courseSlug={course.slug}
+                    initialRating={userRating}
+                  />
                   <div className="mb-2 flex items-center justify-between text-sm">
                     <span>{progress}% complete</span>
                   </div>

@@ -88,6 +88,8 @@ export function buildCourseQuery(
       instructorName: users.name,
       instructorAvatarUrl: users.avatarUrl,
       categoryName: categories.name,
+      avgRating: sql<number | null>`(SELECT CAST(AVG(rating) AS REAL) FROM course_reviews WHERE course_id = ${courses.id})`,
+      ratingCount: sql<number>`COALESCE((SELECT COUNT(*) FROM course_reviews WHERE course_id = ${courses.id}), 0)`,
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
@@ -130,6 +132,8 @@ export function getCourseWithDetails(id: number) {
       instructorAvatarUrl: users.avatarUrl,
       instructorBio: users.bio,
       categoryName: categories.name,
+      avgRating: sql<number | null>`(SELECT CAST(AVG(rating) AS REAL) FROM course_reviews WHERE course_id = ${courses.id})`,
+      ratingCount: sql<number>`COALESCE((SELECT COUNT(*) FROM course_reviews WHERE course_id = ${courses.id}), 0)`,
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
