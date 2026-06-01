@@ -26,7 +26,7 @@ import {
   getBestAttempt,
 } from "~/services/quizService";
 import { computeResult } from "~/services/quizScoringService";
-import { LessonProgressStatus } from "~/db/schema";
+import { LessonProgressStatus, UserRole } from "~/db/schema";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import {
@@ -55,6 +55,15 @@ import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess, COUNTRIES } from "~/lib/ppp";
 import { findPurchase } from "~/services/purchaseService";
 import { parseFormData, parseParams } from "~/lib/validation";
+import {
+  getCommentsForLesson,
+  getCommentById,
+  createComment,
+  softDeleteComment,
+} from "~/services/commentService";
+import { getUserById } from "~/services/userService";
+import { LessonComments } from "~/components/lesson-comments";
+import type { CommentRow } from "~/components/lesson-comments";
 
 const lessonParamsSchema = z.object({
   slug: z.string().min(1),
@@ -63,6 +72,14 @@ const lessonParamsSchema = z.object({
 
 const markCompleteSchema = z.object({
   intent: z.literal("mark-complete"),
+});
+
+const addCommentSchema = z.object({
+  body: z
+    .string()
+    .min(1, "Comment cannot be empty")
+    .max(5000, "Comment must be 5000 characters or fewer"),
+  parentId: z.string().optional(),
 });
 
 export function meta({ data: loaderData }: Route.MetaArgs) {
@@ -248,11 +265,32 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     }
   }
 
+  // Fetch comments for enrolled users and course staff
+  const currentUser = currentUserId ? getUserById(currentUserId) : null;
+  const currentUserRole = currentUser?.role ?? UserRole.Student;
+  const canViewComments =
+    enrolled ||
+    (currentUser?.role === UserRole.Instructor &&
+      course.instructorId === currentUserId) ||
+    currentUser?.role === UserRole.Admin;
+
+  let comments: CommentRow[] = [];
+  if (canViewComments) {
+    const rawComments = getCommentsForLesson(lessonId);
+    comments = await Promise.all(
+      rawComments.map(async (c) => ({
+        ...c,
+        bodyHtml: c.deletedAt ? "" : await renderMarkdown(c.body),
+      }))
+    );
+  }
+
   return {
     course: {
       id: courseWithDetails.id,
       title: courseWithDetails.title,
       slug: courseWithDetails.slug,
+      instructorId: courseWithDetails.instructorId,
     },
     curriculum: courseWithDetails.modules.map((m) => ({
       id: m.id,
@@ -281,6 +319,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     pppBlocked,
     pppBlockedCountry,
     pppPurchaseCountry,
+    comments,
+    currentUserRole,
   };
 }
 
@@ -329,6 +369,43 @@ export async function action({ params, request }: Route.ActionArgs) {
     }
 
     return { quizResult: result };
+  }
+
+  if (intent === "add-comment") {
+    const currentUser = getUserById(currentUserId);
+    const userEnrolled = isUserEnrolled(currentUserId, course.id);
+    const canPost =
+      userEnrolled ||
+      (currentUser?.role === UserRole.Instructor &&
+        course.instructorId === currentUserId) ||
+      currentUser?.role === UserRole.Admin;
+    if (!canPost) throw data("Must be enrolled to comment", { status: 403 });
+
+    const result = parseFormData(formData, addCommentSchema);
+    if (!result.success) return result;
+
+    const parentId = result.data.parentId ? Number(result.data.parentId) : null;
+    createComment(currentUserId, lessonId, result.data.body, parentId);
+    return { success: true };
+  }
+
+  if (intent === "delete-comment") {
+    const commentId = Number(formData.get("commentId"));
+    if (isNaN(commentId)) throw data("Invalid comment ID", { status: 400 });
+
+    const comment = getCommentById(commentId);
+    if (!comment) throw data("Comment not found", { status: 404 });
+
+    const currentUser = getUserById(currentUserId);
+    const canDeleteComment =
+      comment.userId === currentUserId ||
+      (currentUser?.role === UserRole.Instructor &&
+        course.instructorId === currentUserId) ||
+      currentUser?.role === UserRole.Admin;
+    if (!canDeleteComment) throw data("Not authorized", { status: 403 });
+
+    softDeleteComment(commentId);
+    return { success: true };
   }
 
   throw data("Invalid action", { status: 400 });
@@ -382,6 +459,8 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
     pppBlocked,
     pppBlockedCountry,
     pppPurchaseCountry,
+    comments,
+    currentUserRole,
   } = loaderData;
   const [autoplay, toggleAutoplay] = useAutoplay();
   const fetcher = useFetcher({ key: `mark-complete-${lesson.id}` });
@@ -590,6 +669,16 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
                 </fetcher.Form>
               )}
             </div>
+          )}
+
+          {/* Comments */}
+          {enrolled && currentUserId && (
+            <LessonComments
+              comments={comments}
+              currentUserId={currentUserId}
+              currentUserRole={currentUserRole}
+              courseInstructorId={course.instructorId}
+            />
           )}
 
           {/* Prev/Next Navigation */}
